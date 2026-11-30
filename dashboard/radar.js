@@ -42,7 +42,8 @@ function econ(r) {
   const net = drop - r.fees_usd;
   const perHour = net / Math.max(0.1, hours);
   const label = net < 0 ? 'SKIP' : perHour >= M.scenario.wage_line ? 'FARM' : 'THIN';
-  return { deposit, drop, fees: r.fees_usd, hours, net, perHour, label };
+  const breakeven = (r.fees_usd * Math.max(1, r.tvl_usd)) / (scen.dropShare * Math.max(1, deposit));
+  return { deposit, drop, fees: r.fees_usd, hours, net, perHour, label, breakeven };
 }
 
 const perHourText = (x) => `$${x >= 100 ? Math.round(x) : x.toFixed(2)}`;
@@ -292,13 +293,13 @@ function farmPhrase(r) {
   if (c.includes('lend') || c.includes('collateral')) return 'Supply + borrow loop';
   if (c.includes('dex')) return 'Swaps + pool position';
   if (c.includes('derivative') || c.includes('option') || c.includes('synthetic') || c.includes('interest rate')) return 'Hedged perps flow';
-  if (c.includes('cdp') || c.includes('stablecoin') || c.includes('algo-stable') || c.includes('reserve currency')) return 'Vault + mint its stablecoin';
-  if (c.includes('yield') || c.includes('farm') || c.includes('liquidity manager') || c.includes('risk curator') || c.includes('capital allocator') || c.includes('basis')) return 'Vault deposit, left to work';
-  if (c.includes('staking') || c.includes('restaking') || c.includes('restaked')) return 'Stake + hold the receipt';
-  if (c.includes('rwa')) return 'Onboard + hold the RWA';
+  if (c.includes('cdp') || c.includes('stablecoin') || c.includes('algo-stable') || c.includes('reserve currency')) return 'Vault + mint stablecoin';
+  if (c.includes('yield') || c.includes('farm') || c.includes('liquidity manager') || c.includes('risk curator') || c.includes('capital allocator') || c.includes('basis')) return 'Vault deposit';
+  if (c.includes('staking') || c.includes('restaking') || c.includes('restaked')) return 'Stake + hold receipt';
+  if (c.includes('rwa')) return 'Onboard + hold RWA';
   if (c.includes('payment') || c.includes('card')) return 'Route a real payment';
   if (c.includes('chain')) return 'Bridge + native apps';
-  return 'Full core-product flow';
+  return 'Core-product flow';
 }
 
 function renderDenseControls() {
@@ -332,7 +333,7 @@ function renderDenseBoard() {
       <td class="num">${ageText(r.age_years)}</td>
       <td class="num odds"><span class="obar"><i style="width:${r.odds_pct}%"></i></span>${r.odds_pct.toFixed(0)}%</td>
       <td class="num money">${money(r.value_if_launches_usd)}<span class="sub3"> · ${money0(r.value_range_usd[0])}–${money0(r.value_range_usd[1])}</span></td>
-      <td class="num val">${money(r.implied_value_usd)}</td>
+      <td class="num val">${money(r.implied_value_usd)}<span class="sub3"> · plan even at ${money0(e.breakeven)}</span></td>
       <td><span class="tag ${vClass(e.label)}">${e.label}</span><span class="sub3"> drop ${money(e.drop)} − $${e.fees} fees</span></td>
       <td class="num money">${perHourText(e.perHour)}</td>
       <td class="plan">${farmPhrase(r)}<span class="sub3"> · ${r.plan.length} steps · $${e.fees} · ${e.hours.toFixed(1)} h</span></td>
@@ -346,7 +347,7 @@ function renderDenseBoard() {
     html += wl.map(rowHtml).join('');
     shown = wl.length;
   } else {
-    const beyond = byRank.filter((r) => !r.watchlist).slice(0, 24);
+    const beyond = byRank.filter((r) => !r.watchlist).slice(0, 22);
     html += divider(`The watchlist — all ${wl.length}, in rank order`, '· every protocol on the house watchlist, priced and verdicted');
     html += wl.map(rowHtml).join('');
     html += divider(`Beyond the watchlist — ${beyond.length} more ranked protocols`, '· priced and verdicted below the line — the board does not stop at the watchlist');
@@ -359,8 +360,10 @@ function renderDenseBoard() {
   const tvl = byRank.reduce((s, r) => s + r.tvl_usd, 0);
   const implied = byRank.reduce((s, r) => s + r.implied_value_usd, 0);
   $('count').textContent = `Dense board — ${shown} of ${rows.length} ranked protocols on one frame · ${money(tvl)} TVL · ${money(implied)} implied across all ${rows.length}`;
+  const shownRows = byRank.filter((r) => r.watchlist).concat(byRank.filter((r) => !r.watchlist).slice(0, 22));
+  const bestHands = [...shownRows].sort((a, b) => econ(b).perHour - econ(a).perHour).slice(0, 3);
   document.querySelector('.foot').textContent =
-    `Dense board view — ${shown} of ${rows.length} ranked protocols on one frame; the live page carries all ${rows.length} with filters, expandable farm plans and a detail view per protocol. Snapshot as of ${M.as_of} · values are this radar's own claim, derived only from the snapshot's figures — not a prediction that a token will be issued.`;
+    `Dense board view — ${shown} of ${rows.length} ranked protocols on one frame; the live page carries all ${rows.length} with filters, expandable farm plans and a detail view per protocol. Best hands-on hours on this frame: ${bestHands.map((r) => `${r.name} ${perHourText(econ(r).perHour)}/h`).join(' · ')}. Snapshot as of ${M.as_of} · values are this radar's own claim, derived only from the snapshot's figures — not a prediction that a token will be issued.`;
   renderTabs();
   renderDenseControls();
 }
