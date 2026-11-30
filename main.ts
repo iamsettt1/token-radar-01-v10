@@ -1228,7 +1228,7 @@ function evidenceScript(built: Built, snap: Snapshot): string {
   const testCell = (t: TestScore): { miss: number; within2: number } => ({ miss: round2(t.miss), within2: t.within2 });
   const model = {
     as_of: snap.as_of,
-    name: 'radar-7',
+    name: 'radar-8',
     kpis: {
       wf_miss: round2(value.wf_miss),
       flat_wf_miss: round2(value.stages[0]!.tests.wf.miss),

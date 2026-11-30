@@ -1,8 +1,3 @@
-// Launch Radar — the board page: renders window.RADAR (rows, main.ts's data.js)
-// and window.RADAR_MODEL (evidence.js) with no network — KPI tiles, accounting,
-// self-check chips, evidence tables, a sortable/filterable board whose verdicts
-// re-price live, farm plans and a detail view per protocol. Hash: #p= · #q= ·
-// #cat= · #w=1 · #dense=1.
 
 const DATA = window.RADAR;
 const M = window.RADAR_MODEL;
@@ -20,7 +15,6 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 const ageText = (y) => (y >= 1 ? `${y.toFixed(1)} yr` : `${Math.max(1, Math.round(y * 365.25))} d`);
 const chainCell = (chains) => (chains.length <= 1 ? (chains[0] ?? '—') : `${chains[0]} +${chains.length - 1}`);
 
-// FNV-1a — the hash main.ts prints; recomputed below.
 function fnv1a(text) {
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
@@ -30,7 +24,6 @@ function fnv1a(text) {
   return h.toString(16).padStart(8, '0');
 }
 
-// ---- scenario & per-row economics
 
 const scen = { depMode: 'pct', dropShare: M.scenario.drop_share, horizon: M.scenario.horizon_weeks, tier: '', seg: '' };
 const DEFAULTS = { ...scen };
@@ -41,7 +34,6 @@ function rowMinutes(r) {
   return { fixed: r.plan.reduce((s, x) => s + x.minutes, 0) - weeklyTotal, perWeek: weeklyTotal / M.scenario.horizon_weeks };
 }
 
-// The same arithmetic main.ts prices with, recomputed here for the controls.
 function econ(r) {
   const deposit = scen.depMode === 'pct' ? r.deposit_usd : Number(scen.depMode);
   const drop = (r.implied_value_usd * scen.dropShare * deposit) / Math.max(1, r.tvl_usd);
@@ -64,7 +56,6 @@ function verdictClause(r, e) {
 }
 const vClass = (label) => (label === 'FARM' ? 'v-farm' : label === 'THIN' ? 'v-warm' : 'v-watch');
 
-// ---- header: KPIs, accounting, chips, evidence
 
 function renderKpis() {
   const k = M.kpis;
@@ -84,9 +75,6 @@ function renderKpis() {
   renderFreshness();
 }
 
-// The freshness strip: the snapshot's facts (from the model evidence) and the
-// refresh schedule: re-scan Mondays 00:00 UTC, counted down live. A schedule
-// readout, not a data claim; data stays sealed at M.as_of.
 function nextRefresh(from) {
   const d = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate(), 0, 0, 0));
   const add = (8 - d.getUTCDay()) % 7 || 7; // days to the next Monday (never today)
@@ -153,7 +141,6 @@ function renderChips() {
 const vChip = (v) => (v === 'kept' ? '<span class="keep">kept</span>' : v === 'baseline' ? '<span class="drop">baseline</span>' : v.startsWith('must') ? '<span class="ctrl">must not help</span>' : v.includes('noise') ? '<span class="ctrl">noise-level gain, not admitted</span>' : '<span class="drop">tested, not kept</span>');
 const coefText = () => M.coefficients.map((c) => `${esc(c.term)} slope ${c.estimate.toFixed(3)} ± ${c.se.toFixed(3)}`).join(' · ');
 
-// The dense board's evidence deck, from the model's evidence.
 function renderDenseDeck() {
   const k = M.kpis, h = M.honesty, c = M.chips;
   const byRank = [...rows].sort((a, b) => a.rank - b.rank);
@@ -208,7 +195,6 @@ function renderEvidence() {
   $('reading').textContent = M.reading;
 }
 
-// ---- state from the hash
 
 function readHash() {
   const out = { p: '', q: '', cat: '', w: false, dense: false };
@@ -225,7 +211,6 @@ function readHash() {
   return out;
 }
 
-// Dense board view (#dense=1): the deck and compact rows on one frame.
 const DENSE = readHash().dense;
 if (DENSE) document.body.classList.add('dense');
 
@@ -269,7 +254,6 @@ function visible() {
   return list;
 }
 
-// ---- the board
 
 function renderTabs() {
   const counts = { '': rows.length, FARM: 0, THIN: 0, SKIP: 0 };
@@ -303,8 +287,33 @@ function planRow(r, e) {
   </td></tr>`;
 }
 
-// The dense board: rows in rank order, compact single-line cells, dividers at
-// the watchlist line.
+function farmPhrase(r) {
+  const c = (r.category ?? '').toLowerCase();
+  if (c.includes('lend') || c.includes('collateral')) return 'Supply + borrow loop';
+  if (c.includes('dex')) return 'Swaps + pool position';
+  if (c.includes('derivative') || c.includes('option') || c.includes('synthetic') || c.includes('interest rate')) return 'Hedged perps flow';
+  if (c.includes('cdp') || c.includes('stablecoin') || c.includes('algo-stable') || c.includes('reserve currency')) return 'Vault + mint its stablecoin';
+  if (c.includes('yield') || c.includes('farm') || c.includes('liquidity manager') || c.includes('risk curator') || c.includes('capital allocator') || c.includes('basis')) return 'Vault deposit, left to work';
+  if (c.includes('staking') || c.includes('restaking') || c.includes('restaked')) return 'Stake + hold the receipt';
+  if (c.includes('rwa')) return 'Onboard + hold the RWA';
+  if (c.includes('payment') || c.includes('card')) return 'Route a real payment';
+  if (c.includes('chain')) return 'Bridge + native apps';
+  return 'Full core-product flow';
+}
+
+function renderDenseControls() {
+  const counts = { All: rows.length, FARM: 0, THIN: 0, SKIP: 0 };
+  for (const r of rows) counts[econ(r).label]++;
+  const pill = (t) => `<span class="dctl">${t}</span>`;
+  const tab = (t, n, on) => `<span class="dtab${on ? ' on' : ''}">${t} <b>${n}</b></span>`;
+  $('dcontrols').innerHTML =
+    tab('All', counts.All, true) + tab('FARM', counts.FARM) + tab('THIN', counts.THIN) + tab('SKIP', counts.SKIP) +
+    pill('Segment: all') + pill(`Plan size: ${scen.depMode === 'pct' ? '0.02% of TVL' : moneyFull(Number(scen.depMode))}`) +
+    pill(`Drop share: ${scen.dropShare * 100}%`) + pill(`Horizon: ${scen.horizon} wk`) +
+    `<span class="dsearch">Search: protocol, category or chain…</span>` +
+    pill('Category: all') + pill('Chain: all') + pill('Reset · CSV · JSON');
+}
+
 function renderDenseBoard() {
   const byRank = [...rows].sort((a, b) => a.rank - b.rank);
   const watchOnly = readHash().w;
@@ -316,23 +325,21 @@ function renderDenseBoard() {
       r.parent_name ? `<span class="seg parent">Parent-linked</span>` : '',
     ].join('');
     return `<tr data-slug="${esc(r.slug)}">
-      <td class="rank">${r.rank}</td>
+      <td class="rank">${r.rank}${r.rank_range[0] !== r.rank_range[1] ? `<span class="sub3"> (${r.rank_range[0]}–${r.rank_range[1]})</span>` : ''}</td>
       <td class="name">${esc(r.name)} ${badges}<span class="sub2">${esc(r.category ?? '—')} · ${esc(chainCell(r.chains))}</span></td>
       <td class="num money">${money(r.tvl_usd)}</td>
       <td class="num"><span class="${pctClass(r.change_7d)}">${pct(r.change_7d)}</span></td>
       <td class="num">${ageText(r.age_years)}</td>
       <td class="num odds"><span class="obar"><i style="width:${r.odds_pct}%"></i></span>${r.odds_pct.toFixed(0)}%</td>
-      <td class="num money">${money(r.value_if_launches_usd)}</td>
+      <td class="num money">${money(r.value_if_launches_usd)}<span class="sub3"> · ${money0(r.value_range_usd[0])}–${money0(r.value_range_usd[1])}</span></td>
       <td class="num val">${money(r.implied_value_usd)}</td>
-      <td><span class="tag ${vClass(e.label)}">${e.label}</span></td>
+      <td><span class="tag ${vClass(e.label)}">${e.label}</span><span class="sub3"> drop ${money(e.drop)} − $${e.fees} fees</span></td>
       <td class="num money">${perHourText(e.perHour)}</td>
-      <td class="num">${r.plan.length} steps · $${e.fees} · ${e.hours.toFixed(1)} h</td>
+      <td class="plan">${farmPhrase(r)}<span class="sub3"> · ${r.plan.length} steps · $${e.fees} · ${e.hours.toFixed(1)} h</span></td>
     </tr>`;
   };
   let html = '';
   let shown = 0;
-  // The watchlist is its own segment, so the board sections by segment:
-  // the whole watchlist first, then 24 beyond.
   const wl = byRank.filter((r) => r.watchlist);
   if (watchOnly) {
     html += divider(`The watchlist — all ${wl.length}, in rank order`, '· filtered view: segment = watchlist, every other ranked protocol hidden');
@@ -347,12 +354,15 @@ function renderDenseBoard() {
     shown = wl.length + beyond.length;
   }
   $('rows').innerHTML = html;
+  const ths = document.querySelectorAll('#board th');
+  if (ths[6]) ths[6].textContent = 'If it launches · P25–P75';
   const tvl = byRank.reduce((s, r) => s + r.tvl_usd, 0);
   const implied = byRank.reduce((s, r) => s + r.implied_value_usd, 0);
   $('count').textContent = `Dense board — ${shown} of ${rows.length} ranked protocols on one frame · ${money(tvl)} TVL · ${money(implied)} implied across all ${rows.length}`;
   document.querySelector('.foot').textContent =
     `Dense board view — ${shown} of ${rows.length} ranked protocols on one frame; the live page carries all ${rows.length} with filters, expandable farm plans and a detail view per protocol. Snapshot as of ${M.as_of} · values are this radar's own claim, derived only from the snapshot's figures — not a prediction that a token will be issued.`;
   renderTabs();
+  renderDenseControls();
 }
 
 function renderBoard() {
@@ -393,7 +403,6 @@ function renderBoard() {
   renderTabs();
 }
 
-// ---- the detail view
 
 function whyLines(r, e) {
   const lines = [];
@@ -462,7 +471,6 @@ function renderDetail(slug) {
   renderBoard();
 }
 
-// ---- exports
 
 function download(name, text, type) {
   const a = document.createElement('a');
@@ -485,7 +493,6 @@ function exportJson() {
   download('launch-radar-board.json', JSON.stringify(visible(), null, 2), 'application/json');
 }
 
-// ---- wiring
 
 function syncFromHash() {
   const h = readHash();
