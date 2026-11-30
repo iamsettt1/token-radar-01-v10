@@ -166,8 +166,20 @@ const sh = (s) => (s.sign_hold === null ? '—' : `${s.sign_hold}%`);
 const vr = M.value_stages.map((s) => `<tr><td>${esc(s.label)}</td><td class="num">×${s.tests.loo.miss.toFixed(2)} · ${s.tests.loo.within2}%</td><td class="num">×${s.tests.wf.miss.toFixed(2)} · ${s.tests.wf.within2}%</td><td class="num">${sh(s)}</td><td>${vChip(s.verdict)}</td></tr>`).join('');
 const or = M.odds_stages.map((s) => `<tr><td>${esc(s.label)}</td><td class="num">${s.tests.fold.toFixed(3)}</td><td class="num">${s.tests.wf.toFixed(3)}</td><td class="num">${sh(s)}</td><td>${vChip(s.verdict)}</td></tr>`).join('');
 const coef = coefText();
+function curveSvg() {
+const c = M.curve;
+if (!c || c.length < 2) return '';
+const W = 640, H = 40, P = 3;
+const xs = c.map((p) => p.x), ys = c.flatMap((p) => [p.obs, p.fit]);
+const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+const X = (v) => (P + ((v - x0) / (x1 - x0)) * (W - 2 * P)).toFixed(1);
+const Y = (v) => (H - P - ((v - y0) / (y1 - y0)) * (H - 2 * P)).toFixed(1);
+const line = c.map((p) => `${X(p.x)},${Y(p.fit)}`).join(' ');
+const dots = c.map((p) => `<circle cx="${X(p.x)}" cy="${Y(p.obs)}" r="2.4" fill="#8fa8c8"/>`).join('');
+return `<svg style="display:block;width:100%;height:40px" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><polyline points="${line}" fill="none" stroke="#e8a33d" stroke-width="1.6"/>${dots}</svg><div style="font:8.5px var(--mono);color:var(--muted)">fitted size curve (line) vs observed median ×TVL per TVL bin (dots), ${M.value_fit_n} traded comps</div>`;
+}
 $('dpanels').innerHTML =
-`<div class="dp"><h3>Value if a token launches — typical miss, ${M.value_fit_n} traded comps</h3><table><tr><th>term, added in order</th><th class="num">leave-one-out</th><th class="num">walk-forward</th><th class="num">sign</th><th></th></tr>${vr}</table></div>` +
+`<div class="dp"><h3>Value if a token launches — typical miss, ${M.value_fit_n} traded comps</h3><table><tr><th>term, added in order</th><th class="num">leave-one-out</th><th class="num">walk-forward</th><th class="num">sign</th><th></th></tr>${vr}</table>${curveSvg()}</div>` +
 `<div class="dp"><h3>Token odds — Brier score, ${M.odds_sample_n} dated peers</h3><table><tr><th>term, added in order</th><th class="num">ten-fold</th><th class="num">walk-forward</th><th class="num">sign</th><th></th></tr>${or}</table></div>` +
 `<div class="dformula">Implied = <b>value if it launches</b> (TVL through the fitted size curve and family effect) × <b>token odds</b> · coefficients ± bootstrap s.e. (100 refits): ${coef} · sign = sign kept in 40 refits · the record behind the odds, by years listed: ${M.peer_record.map((p) => `${p.label} — ${p.n} peers, <b>${p.pct}%</b> record a token`).join(' | ')}</div>`;
 }
@@ -303,6 +315,13 @@ if (c.includes('chain')) return 'Bridge + native apps';
 return 'Core-product flow';
 }
 
+function routeTag(r) {
+const t = (r.plan && r.plan[0] && r.plan[0].text) || '';
+if (t.includes('no bridge')) return 'native on Ethereum';
+const m = t.match(/to ([A-Za-z ]+?) over/);
+return m ? `bridge to ${m[1].trim()}` : 'native on Ethereum';
+}
+
 function renderDenseControls() {
 const counts = { All: rows.length, FARM: 0, THIN: 0, SKIP: 0 };
 for (const r of rows) counts[econ(r).label]++;
@@ -337,7 +356,7 @@ return `<tr data-slug="${esc(r.slug)}">
       <td class="num val">${money(r.implied_value_usd)}<span class="sub3"> · plan even at ${money0(e.breakeven)}</span></td>
       <td><span class="tag ${vClass(e.label)}">${e.label}</span><span class="sub3"> drop ${money(e.drop)} − $${e.fees} fees</span></td>
       <td class="num money">${perHourText(e.perHour)}</td>
-      <td class="plan">${farmPhrase(r)}<span class="sub3"> · ${r.plan.length} steps · $${e.fees} · ${e.hours.toFixed(1)} h</span></td>
+      <td class="plan">${farmPhrase(r)}<span class="sub3"> · ${routeTag(r)} · ${r.plan.length}-step · $${e.fees} · ${e.hours.toFixed(1)} h</span></td>
     </tr>`;
 };
 let html = '';
@@ -348,7 +367,7 @@ html += divider(`The watchlist — all ${wl.length}, in rank order`, '· filtere
 html += wl.map(rowHtml).join('');
 shown = wl.length;
 } else {
-const beyond = byRank.filter((r) => !r.watchlist).slice(0, 21);
+const beyond = byRank.filter((r) => !r.watchlist).slice(0, 16);
 html += divider(`The watchlist — all ${wl.length}, in rank order`, '· every protocol on the house watchlist, priced and verdicted');
 html += wl.map(rowHtml).join('');
 html += divider(`Beyond the watchlist — ${beyond.length} more ranked protocols`, '· priced and verdicted below the line');
@@ -361,7 +380,7 @@ if (ths[6]) ths[6].textContent = 'If it launches · P25–P75';
 const tvl = byRank.reduce((s, r) => s + r.tvl_usd, 0);
 const implied = byRank.reduce((s, r) => s + r.implied_value_usd, 0);
 $('count').textContent = `Dense board — ${shown} of ${rows.length} protocols on one frame · ${money(tvl)} TVL · ${money(implied)} implied in all ${rows.length}`;
-const shownRows = byRank.filter((r) => r.watchlist).concat(byRank.filter((r) => !r.watchlist).slice(0, 21));
+const shownRows = byRank.filter((r) => r.watchlist).concat(byRank.filter((r) => !r.watchlist).slice(0, 16));
 const bestHands = [...shownRows].sort((a, b) => econ(b).perHour - econ(a).perHour).slice(0, 3);
 document.querySelector('.foot').textContent =
 `One frame — ${shown} of ${rows.length} ranked protocols on one frame; the live page carries all ${rows.length}, with filters, expandable plans and a detail view each. Best hands-on hours on this frame: ${bestHands.map((r) => `${r.name} ${perHourText(econ(r).perHour)}/h`).join(' · ')}. Snapshot as of ${M.as_of} · values are this radar's own claim from the snapshot's figures alone — not a prediction that a token will be issued.`;

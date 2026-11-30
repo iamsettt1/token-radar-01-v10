@@ -501,6 +501,7 @@ interface ValueModelResult {
   ses: { term: string; estimate: number; se: number }[];
   wf_cutoff: string;
   fit_n: number;
+  curve: { x: number; obs: number; fit: number }[];
 }
 
 /** Run the admission tests, fit the surviving model on all comparables, and measure its honesty. */
@@ -574,6 +575,23 @@ function buildValueModel(comps: Protocol[], as_of: string): ValueModelResult {
       ses.push({ term, estimate: round3(estimate[term]!), se: round3(sd(samples[term]!)) });
     }
   }
+  // The fitted size curve against the comparables themselves: per half-decade TVL bin, the
+  // median observed log-multiple beside the curve's multiple at the bin's median TVL.
+  const curve: { x: number; obs: number; fit: number }[] = [];
+  const bins = new Map<number, Protocol[]>();
+  for (const p of comps) {
+    const key = Math.floor(Math.log10(Math.max(1, p.tvl_usd)) * 2) / 2;
+    const list = bins.get(key) ?? [];
+    list.push(p);
+    bins.set(key, list);
+  }
+  for (const key of [...bins.keys()].sort((a, b) => a - b)) {
+    const members = bins.get(key)!;
+    if (members.length < 4) continue;
+    const x = medianOf(members.map((p) => Math.log10(Math.max(1, p.tvl_usd))));
+    const obs = medianOf(members.map((p) => Math.log10(p.mcap_usd!) - Math.log10(Math.max(1, p.tvl_usd))));
+    curve.push({ x: round2(x), obs: round3(obs), fit: round3(fit.size !== null ? fit.size.a + (fit.size.b - 1) * x : fit.flat_log_ratio) });
+  }
   return {
     fit,
     kept,
@@ -586,6 +604,7 @@ function buildValueModel(comps: Protocol[], as_of: string): ValueModelResult {
     ses,
     wf_cutoff: wf.cutoff,
     fit_n: comps.length,
+    curve,
   };
 }
 
@@ -1325,7 +1344,7 @@ function evidenceScript(built: Built, snap: Snapshot): string {
   const testCell = (t: TestScore): { miss: number; within2: number } => ({ miss: round2(t.miss), within2: t.within2 });
   const model = {
     as_of: snap.as_of,
-    name: 'radar-9',
+    name: 'radar-10',
     kpis: {
       wf_miss: round2(value.wf_miss),
       flat_wf_miss: round2(value.stages[0]!.tests.wf.miss),
@@ -1367,6 +1386,7 @@ function evidenceScript(built: Built, snap: Snapshot): string {
       sign_hold: s.sign_hold,
     })),
     peer_record: odds.peer_record,
+    curve: value.curve,
     value_final: { h12: testCell(value.tests.h12), h21: testCell(value.tests.h21), loo: testCell(value.tests.loo), wf: testCell(value.tests.wf) },
     odds_final: { h12: round3(odds.tests.h12), h21: round3(odds.tests.h21), fold: round3(odds.tests.fold), wf: round3(odds.tests.wf) },
     honesty: { ...value.honesty, band_q25: round3(value.band.q25), band_q75: round3(value.band.q75) },
