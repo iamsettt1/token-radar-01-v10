@@ -448,6 +448,45 @@ interface StageRow {
   label: string;
   tests: ValueTests;
   verdict: string;
+  sign_hold: number | null;
+}
+
+/** A value term's fitted size as one signed number: its slope, or for the family term the
+ *  count-weighted mean of its shrunk effects. The control owns no coefficient: null. */
+function valueTermScalar(fit: ValueFit, term: ValueTermId, set: Protocol[]): number | null {
+  if (term === 'size') return fit.size === null ? null : fit.size.b;
+  if (term === 'growth') return fit.growth_slope;
+  if (term === 'age') return fit.age_slope;
+  if (term === 'chains') return fit.chains_slope;
+  if (term === 'category') {
+    if (fit.category_effects === null) return null;
+    let num = 0;
+    let den = 0;
+    for (const p of set) {
+      const e = fit.category_effects.get(farmGroupOf(p.category));
+      if (e !== undefined) {
+        num += e;
+        den += 1;
+      }
+    }
+    return den === 0 ? null : num / den;
+  }
+  return null;
+}
+
+/** Share of 40 seeded resamples of the comparables in which the stage's added term keeps
+ *  the sign it has on the full sample, its stage term set refitted each time. */
+function valueSignHold(comps: Protocol[], as_of: string, candidate: ReadonlySet<ValueTermId>, term: ValueTermId): number | null {
+  const full = valueTermScalar(fitValueModel(comps, as_of, candidate), term, comps);
+  if (full === null || full === 0) return null;
+  const rand = mulberry32(20261114);
+  let holds = 0;
+  for (let r = 0; r < 40; r++) {
+    const sample = comps.map(() => comps[Math.floor(rand() * comps.length)]!);
+    const s = valueTermScalar(fitValueModel(sample, as_of, candidate), term, sample);
+    if (s !== null && Math.sign(s) === Math.sign(full)) holds += 1;
+  }
+  return Math.round((holds / 40) * 100);
 }
 
 interface ValueModelResult {
@@ -474,7 +513,7 @@ function buildValueModel(comps: Protocol[], as_of: string): ValueModelResult {
   });
   let kept: ValueTermId[] = [];
   let current = evaluate(new Set());
-  const stages: StageRow[] = [{ term: 'flat', label: 'flat median multiple', tests: current, verdict: 'baseline' }];
+  const stages: StageRow[] = [{ term: 'flat', label: 'flat median multiple', tests: current, verdict: 'baseline', sign_hold: null }];
   for (const term of VALUE_TERM_ORDER) {
     const candidate = new Set([...kept, term]);
     const e = evaluate(candidate);
@@ -482,7 +521,7 @@ function buildValueModel(comps: Protocol[], as_of: string): ValueModelResult {
     let verdict: string;
     if (term === 'control') verdict = improves >= 3 ? 'must not help — a noise-level gain, not admitted' : 'must not help';
     else verdict = improves >= 3 ? 'kept' : 'tested, not kept';
-    stages.push({ term, label: VALUE_TERM_LABEL[term], tests: e, verdict });
+    stages.push({ term, label: VALUE_TERM_LABEL[term], tests: e, verdict, sign_hold: valueSignHold(comps, as_of, candidate, term) });
     if (improves >= 3 && term !== 'control') {
       kept = [...kept, term];
       current = e;
@@ -624,7 +663,7 @@ const ODDS_RIDGE = 0.1;
 const ODDS_PASSES = 1500;
 
 /** Fit the logistic model with exactly the given terms, by deterministic gradient descent. */
-function fitOddsModel(train: Protocol[], as_of: string, terms: ReadonlySet<OddsTermId>): OddsFit {
+function fitOddsModel(train: Protocol[], as_of: string, terms: ReadonlySet<OddsTermId>, passes: number = ODDS_PASSES): OddsFit {
   const cols = ODDS_TERM_ORDER.filter((t) => terms.has(t)).flatMap((t) => ODDS_TERM_COLS[t]);
   const X = train.map((p) => oddsFeatures(p, as_of));
   const y = train.map((p) => (hasToken(p) ? 1 : 0));
@@ -637,7 +676,7 @@ function fitOddsModel(train: Protocol[], as_of: string, terms: ReadonlySet<OddsT
   let b = Math.log(base / (1 - base));
   const w = cols.map(() => 0);
   const Z = X.map((row) => cols.map((i, k) => (row[i]! - mean[k]!) / sd[k]!));
-  for (let iter = 0; iter < ODDS_PASSES; iter++) {
+  for (let iter = 0; iter < passes; iter++) {
     const gb = { v: 0 };
     const gw = w.map(() => 0);
     for (let r = 0; r < Z.length; r++) {
@@ -710,6 +749,62 @@ interface OddsStageRow {
   label: string;
   tests: OddsTests;
   verdict: string;
+  sign_hold: number | null;
+}
+
+/** An odds term's fitted size as one signed number: its standardised coefficient (the age
+ *  curve's leading term), or for the family term the count-weighted mean of its dummies. */
+function oddsTermScalar(fit: OddsFit, term: OddsTermId, sample: Protocol[]): number | null {
+  const cols = ODDS_TERM_COLS[term];
+  if (term === 'category') {
+    let num = 0;
+    let den = 0;
+    ODDS_FAMILIES.forEach((g, gi) => {
+      const k = fit.cols.indexOf(5 + gi);
+      if (k < 0) return;
+      const n = sample.filter((p) => farmGroupOf(p.category) === g).length;
+      num += fit.w[k]! * n;
+      den += n;
+    });
+    return den === 0 ? null : num / den;
+  }
+  const k = fit.cols.indexOf(cols[0]!);
+  return k < 0 ? null : fit.w[k]!;
+}
+
+/** Share of 40 seeded resamples of the dated sample in which the stage's added term keeps
+ *  the sign it has on the full sample. Resample fits run 600 passes: v4's 600-pass fit had
+ *  converged, and a coefficient's sign settles long before its third decimal does. */
+function oddsSignHold(sample: Protocol[], as_of: string, candidate: ReadonlySet<OddsTermId>, term: OddsTermId): number | null {
+  const full = oddsTermScalar(fitOddsModel(sample, as_of, candidate), term, sample);
+  if (full === null || full === 0) return null;
+  const rand = mulberry32(20261114);
+  let holds = 0;
+  for (let r = 0; r < 40; r++) {
+    const resample = sample.map(() => sample[Math.floor(rand() * sample.length)]!);
+    const s = oddsTermScalar(fitOddsModel(resample, as_of, candidate, 600), term, resample);
+    if (s !== null && Math.sign(s) === Math.sign(full)) holds += 1;
+  }
+  return Math.round((holds / 40) * 100);
+}
+
+/** The dated sample's own record, by years listed: how many peers, and the share of them
+ *  that record a token. The base rate the odds curve is fitted against, shown raw. */
+function peerRecordOf(sample: Protocol[], as_of: string): { label: string; n: number; pct: number }[] {
+  const buckets: { label: string; lo: number; hi: number }[] = [
+    { label: '0–1 y', lo: 0, hi: 1 },
+    { label: '1–2 y', lo: 1, hi: 2 },
+    { label: '2–3 y', lo: 2, hi: 3 },
+    { label: '3+ y', lo: 3, hi: Infinity },
+  ];
+  return buckets.map((b) => {
+    const rows = sample.filter((p) => {
+      const a = ageYearsOf(p, as_of);
+      return a !== null && a >= b.lo && a < b.hi;
+    });
+    const withToken = rows.filter((p) => hasToken(p)).length;
+    return { label: b.label, n: rows.length, pct: rows.length === 0 ? 0 : Math.round((withToken / rows.length) * 100) };
+  });
 }
 
 interface OddsModelResult {
@@ -724,6 +819,7 @@ interface OddsModelResult {
   sample_n: number;
   wf_cutoff: string;
   median_age: number;
+  peer_record: { label: string; n: number; pct: number }[];
 }
 
 /** Run the odds admission tests and fit the surviving model on every dated protocol. */
@@ -738,7 +834,7 @@ function buildOddsModel(snap: Snapshot): OddsModelResult {
   });
   let kept: OddsTermId[] = [];
   let current = evaluate(new Set());
-  const stages: OddsStageRow[] = [{ term: 'base', label: 'base rate alone', tests: current, verdict: 'baseline' }];
+  const stages: OddsStageRow[] = [{ term: 'base', label: 'base rate alone', tests: current, verdict: 'baseline', sign_hold: null }];
   for (const term of ODDS_TERM_ORDER) {
     const candidate = new Set([...kept, term]);
     const e = evaluate(candidate);
@@ -746,7 +842,7 @@ function buildOddsModel(snap: Snapshot): OddsModelResult {
     let verdict: string;
     if (term === 'control') verdict = improves >= 3 ? 'must not help — a noise-level gain, not admitted' : 'must not help';
     else verdict = improves >= 3 ? 'kept' : 'tested, not kept';
-    stages.push({ term, label: ODDS_TERM_LABEL[term], tests: e, verdict });
+    stages.push({ term, label: ODDS_TERM_LABEL[term], tests: e, verdict, sign_hold: oddsSignHold(sample, as_of, candidate, term) });
     if (improves >= 3 && term !== 'control') {
       kept = [...kept, term];
       current = e;
@@ -765,6 +861,7 @@ function buildOddsModel(snap: Snapshot): OddsModelResult {
     sample_n: sample.length,
     wf_cutoff: oddsWfBrier(sample, as_of, new Set(kept)).cutoff,
     median_age: medianOf(ages),
+    peer_record: peerRecordOf(sample, as_of),
   };
 }
 
@@ -1214,9 +1311,9 @@ function readingLine(value: ValueModelResult, odds: OddsModelResult): string {
   const oKept = odds.kept.map((t) => short[t] ?? t).filter(Boolean);
   const parts: string[] = [];
   if (vOut.length > 0) parts.push(`${vOut.join(' and ')} do${vOut.length === 1 ? 'es' : ''} not improve three of the four held-out tests, so the value model leaves ${vOut.length === 1 ? 'it' : 'them'} out — its scores are printed beside it, not hidden`);
-  if (vKept.length > 0) parts.push(`the value model prices from ${vKept.join(' and ')} because ${vKept.length === 1 ? 'it improves' : 'they improve'} at least three of the four tests`);
+  if (vKept.length > 0) parts.push(`the value model prices from ${vKept.join(' and ')} for improving at least three of the four tests`);
   if (oKept.length > 0) parts.push(`${oKept.join(', ')} carry the odds, admitted by the same four tests scored on Brier`);
-  return `Reading it: ${parts.join('; ')}. A random control term is fitted in both models and never admitted — its row is printed so the kept terms can be judged against the noise floor.`;
+  return `Reading it: ${parts.join('; ')}. A random control is fitted in both models and never admitted — its row is the noise floor the kept terms are judged against.`;
 }
 
 /** The evidence file the program writes into the dashboard: every number the page's top half prints. */
@@ -1228,7 +1325,7 @@ function evidenceScript(built: Built, snap: Snapshot): string {
   const testCell = (t: TestScore): { miss: number; within2: number } => ({ miss: round2(t.miss), within2: t.within2 });
   const model = {
     as_of: snap.as_of,
-    name: 'radar-8',
+    name: 'radar-9',
     kpis: {
       wf_miss: round2(value.wf_miss),
       flat_wf_miss: round2(value.stages[0]!.tests.wf.miss),
@@ -1261,12 +1358,15 @@ function evidenceScript(built: Built, snap: Snapshot): string {
       label: s.label,
       tests: { h12: testCell(s.tests.h12), h21: testCell(s.tests.h21), loo: testCell(s.tests.loo), wf: testCell(s.tests.wf) },
       verdict: s.verdict,
+      sign_hold: s.sign_hold,
     })),
     odds_stages: odds.stages.map((s) => ({
       label: s.label,
       tests: { h12: round3(s.tests.h12), h21: round3(s.tests.h21), fold: round3(s.tests.fold), wf: round3(s.tests.wf) },
       verdict: s.verdict,
+      sign_hold: s.sign_hold,
     })),
+    peer_record: odds.peer_record,
     value_final: { h12: testCell(value.tests.h12), h21: testCell(value.tests.h21), loo: testCell(value.tests.loo), wf: testCell(value.tests.wf) },
     odds_final: { h12: round3(odds.tests.h12), h21: round3(odds.tests.h21), fold: round3(odds.tests.fold), wf: round3(odds.tests.wf) },
     honesty: { ...value.honesty, band_q25: round3(value.band.q25), band_q75: round3(value.band.q75) },
